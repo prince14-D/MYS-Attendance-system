@@ -1,0 +1,19 @@
+# Sensitive credentials & live database dumps
+database/config.mysql.php
+*.sql
+!database/schema.sql
+
+# Live runtime storage, photos, sessions, and backups
+storage/photos/
+storage/sessions/
+storage/employee_documents/
+storage/dispatch_documents/
+storage/*.json
+storage/*.bak-*
+database/backups/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
