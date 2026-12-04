@@ -49,6 +49,25 @@ CREATE TABLE IF NOT EXISTS attendance (
         REFERENCES employees(employee_number) ON UPDATE CASCADE ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS attendance_overrides (
+    override_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    employee_number VARCHAR(50) NOT NULL,
+    attendance_date DATE NOT NULL,
+    action_type VARCHAR(30) NOT NULL DEFAULT 'override',
+    previous_clock_in TIME NULL,
+    previous_clock_out TIME NULL,
+    previous_status VARCHAR(20) NULL,
+    new_clock_in TIME NULL,
+    new_clock_out TIME NULL,
+    new_status VARCHAR(20) NOT NULL DEFAULT 'Complete',
+    waived_flags TINYINT(1) NOT NULL DEFAULT 0,
+    reason VARCHAR(255) NOT NULL DEFAULT '',
+    overridden_by VARCHAR(60) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_overrides_emp_date (employee_number, attendance_date),
+    KEY idx_overrides_created (created_at)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS excuses (
     excuse_id VARCHAR(40) PRIMARY KEY,
     employee_number VARCHAR(50) NOT NULL,

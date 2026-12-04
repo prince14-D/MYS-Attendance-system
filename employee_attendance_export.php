@@ -12,7 +12,13 @@ if ($employee === null) {
     exit('Employee not found.');
 }
 
-$rows = attendance_for_employee($employeeNumber);
+$requestedMonth = trim((string) ($_GET['month'] ?? ''));
+$hasMonthFilter = preg_match('/^\d{4}-\d{2}$/', $requestedMonth) === 1;
+$periodLabel = $hasMonthFilter ? date('F Y', strtotime($requestedMonth . '-01')) : 'All Recorded Dates';
+
+$rows = $hasMonthFilter
+    ? attendance_for_employee_month($employeeNumber, $requestedMonth)
+    : attendance_for_employee($employeeNumber);
 usort($rows, static fn (array $a, array $b): int => strcmp((string) ($a['date'] ?? ''), (string) ($b['date'] ?? '')));
 
 function employee_pdf_escape(string $text): string
@@ -53,7 +59,7 @@ function employee_pdf_fit_text(string $text, int $x, int $y, int $maxWidth, int 
     return employee_pdf_text($text, $x, $y, $size, $font);
 }
 
-function employee_build_pdf(array $employee, array $rows, string $employeeNumber): string
+function employee_build_pdf(array $employee, array $rows, string $employeeNumber, string $periodLabel = 'All Recorded Dates'): string
 {
     $complete = count(array_filter($rows, static fn (array $record): bool => ($record['status'] ?? '') === 'Complete'));
     $lateCount = count(array_filter($rows, static fn (array $record): bool => (bool) (($record['flags']['late'] ?? false) === true)));
@@ -92,7 +98,7 @@ function employee_build_pdf(array $employee, array $rows, string $employeeNumber
         $content .= "1 1 1 rg\n";
         $content .= employee_pdf_text(APP_NAME, 36, 814, 14, 'F2');
         $content .= "0.84 0.90 0.98 rg\n";
-        $content .= employee_pdf_text('OFFICIAL EMPLOYEE ATTENDANCE STATEMENT', 36, 795, 9, 'F2');
+        $content .= employee_pdf_text('OFFICIAL EMPLOYEE ATTENDANCE STATEMENT  |  PERIOD: ' . strtoupper($periodLabel), 36, 795, 9, 'F2');
         $content .= "1 1 1 rg\n";
         $content .= employee_pdf_text('Page ' . ($page + 1) . ' of ' . $pageCount, 496, 814, 9, 'F2');
         $content .= "0.84 0.90 0.98 rg\n";
@@ -215,21 +221,23 @@ function employee_build_pdf(array $employee, array $rows, string $employeeNumber
 }
 
 $format = strtolower((string) ($_GET['format'] ?? 'csv'));
+$fileSuffix = $hasMonthFilter ? '-' . $requestedMonth : '';
 if ($format === 'pdf') {
-    $pdf = employee_build_pdf($employee, $rows, $employeeNumber);
+    $pdf = employee_build_pdf($employee, $rows, $employeeNumber, $periodLabel);
     header('Content-Type: application/pdf');
-    header('Content-Disposition: attachment; filename="attendance-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $employeeNumber) . '.pdf"');
+    header('Content-Disposition: attachment; filename="attendance-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $employeeNumber) . $fileSuffix . '.pdf"');
     header('Content-Length: ' . strlen($pdf));
     echo $pdf;
     exit;
 }
 
 header('Content-Type: text/csv; charset=utf-8');
-header('Content-Disposition: attachment; filename="attendance-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $employeeNumber) . '.csv"');
+header('Content-Disposition: attachment; filename="attendance-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $employeeNumber) . $fileSuffix . '.csv"');
 $output = fopen('php://output', 'w');
 fwrite($output, "\xEF\xBB\xBF");
 fputcsv($output, [APP_NAME]);
 fputcsv($output, ['Employee Attendance Record']);
+fputcsv($output, ['Period', $periodLabel]);
 fputcsv($output, ['Employee', $employee['employee_name'] ?? '']);
 fputcsv($output, ['Employee Number', $employeeNumber]);
 fputcsv($output, ['Department', $employee['department_name'] ?? 'Unassigned']);

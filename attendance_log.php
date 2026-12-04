@@ -92,6 +92,12 @@ require_once __DIR__ . '/admin_shell_start.php';
 	</div>
 </div>
 
+<?php if ($registrationResult !== null): ?>
+	<div class="alert <?= $registrationResult['ok'] ? 'success' : 'error' ?>">
+		<?= h($registrationResult['message']) ?>
+	</div>
+<?php endif; ?>
+
 <div class="stats-grid" aria-label="Attendance summary">
 	<div class="stat-card">
 		<span>Today Records</span>
@@ -203,6 +209,9 @@ require_once __DIR__ . '/admin_shell_start.php';
 			</div>
 		</div>
 		<div class="export-links">
+			<?php if (isset($adminPageLinks['attendance_override'])): ?>
+				<a class="link-button" href="attendance_override.php?date=<?= h(urlencode($selectedDate)) ?>&department=<?= h(urlencode($selectedDepartment)) ?>&mode=add">+ Add / Override</a>
+			<?php endif; ?>
 			<a class="link-button" href="export.php?format=csv&date=<?= h(urlencode($selectedDate)) ?>&department=<?= h(urlencode($selectedDepartment)) ?>&employee_type=<?= h(urlencode($selectedEmployeeType)) ?>&employee_number=<?= h(urlencode($selectedEmployeeNumber)) ?>&status=<?= h(urlencode($selectedStatus)) ?>">CSV</a>
 			<a class="link-button" href="export.php?format=xls&date=<?= h(urlencode($selectedDate)) ?>&department=<?= h(urlencode($selectedDepartment)) ?>&employee_type=<?= h(urlencode($selectedEmployeeType)) ?>&employee_number=<?= h(urlencode($selectedEmployeeNumber)) ?>&status=<?= h(urlencode($selectedStatus)) ?>">Excel</a>
 			<a class="link-button" href="export.php?format=pdf&date=<?= h(urlencode($selectedDate)) ?>&department=<?= h(urlencode($selectedDepartment)) ?>&employee_type=<?= h(urlencode($selectedEmployeeType)) ?>&employee_number=<?= h(urlencode($selectedEmployeeNumber)) ?>&status=<?= h(urlencode($selectedStatus)) ?>">PDF</a>
@@ -306,6 +315,18 @@ require_once __DIR__ . '/admin_shell_start.php';
 							</td>
 							<td class="action-cell">
 								<button form="<?= h($attendanceFormId) ?>_edit" class="btn btn-sm btn-primary" type="submit">Save</button>
+								<?php if (($record['status'] ?? '') !== 'Complete'): ?>
+									<form method="post" class="inline-form">
+										<input type="hidden" name="admin_action" value="complete_attendance">
+										<input type="hidden" name="employee_number" value="<?= h($record['employee_number']) ?>">
+										<input type="hidden" name="date" value="<?= h($record['date']) ?>">
+										<input type="hidden" name="clock_in" value="<?= h($record['clock_in'] ?: '09:00:00') ?>">
+										<input type="hidden" name="clock_out" value="<?= h($record['clock_out'] ?: SHIFT_END_TIME) ?>">
+										<input type="hidden" name="reason" value="Completed from Attendance Log">
+										<button class="btn btn-sm btn-success" type="submit" title="Mark shift complete using <?= h(SHIFT_END_TIME) ?> clock-out">Complete</button>
+									</form>
+								<?php endif; ?>
+								<a class="btn btn-sm btn-outline-secondary" href="attendance_override.php?date=<?= h(urlencode((string) $record['date'])) ?>&employee=<?= h(urlencode((string) $record['employee_number'])) ?>&mode=override">Override</a>
 								<form method="post" class="inline-form" onsubmit="return confirm('Delete this attendance record?');">
 									<input type="hidden" name="admin_action" value="delete_attendance">
 									<input type="hidden" name="date" value="<?= h($record['date']) ?>">

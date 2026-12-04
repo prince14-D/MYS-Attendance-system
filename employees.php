@@ -94,7 +94,7 @@ require_once __DIR__ . '/admin_shell_start.php';
 				<div>
 					<span class="eyebrow">Employees</span>
 					<h2>Registered Employees</h2>
-					<p class="muted"><?= count($employees) ?> employee<?= count($employees) === 1 ? '' : 's' ?> · Updating an employee's register number automatically retains all attendance history, excuses, letters, and documents.</p>
+					<p class="muted"><?= count($employees) ?> employee<?= count($employees) === 1 ? '' : 's' ?> · Updating an employee's register number keeps all existing attendance records completely unchanged.</p>
 				</div>
 				<div class="d-flex flex-wrap gap-2">
 					<a class="button secondary" href="export.php?report=employees&format=pdf">Download PDF</a>
@@ -165,6 +165,7 @@ require_once __DIR__ . '/admin_shell_start.php';
 									</td>
 									<td class="action-cell">
 										<button form="<?= h($employeeFormId) ?>" class="btn btn-sm btn-primary" type="submit">Save</button>
+										<a class="btn btn-sm btn-outline-secondary" href="employee_profiles.php?employee=<?= h(urlencode($employee['employee_number'])) ?>">Profile</a>
 										<form method="post" class="inline-form" onsubmit="return confirm('Delete this employee permanently? This will also remove linked attendance and document records.');">
 											<input type="hidden" name="admin_action" value="delete_employee">
 											<input type="hidden" name="employee_number" value="<?= h($employee['employee_number']) ?>">

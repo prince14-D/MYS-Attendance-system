@@ -156,15 +156,17 @@ body[data-admin-page="department_monthly_print"] [data-admin-page]:not([data-adm
 
 @media print {
     @page { size: landscape; margin: 8mm; }
-    .excuse-no-print, .tally-no-print, .payroll-no-print, .department-monthly-no-print, .admin-sidebar, .topbar, .profile-modal { display: none !important; }
+    .excuse-no-print, .tally-no-print, .payroll-no-print, .department-monthly-no-print, .employee-monthly-no-print, .admin-sidebar, .topbar, .profile-modal { display: none !important; }
     .admin-workspace { display: block; padding: 0; }.excuse-paper { border: 0; box-shadow: none; max-width: none; padding: 18px; }
     .tally-paper { border: 0; box-shadow: none; padding: 0; }.tally-table th, .tally-table td { font-size: 8px; min-width: 20px; padding: 2px; }.tally-name { min-width: 130px !important; }.tally-footer { margin-top: 16px; }
     .payroll-paper { border: 0; box-shadow: none; padding: 0; }.payroll-table { min-width: 0; }.payroll-table th, .payroll-table td { font-size: 7px; padding: 2px; }.payroll-input { border: 0; padding: 0; }.payroll-footer { margin-top: 16px; }
-    .department-monthly-paper { border: 0; box-shadow: none; padding: 0; }
+    .department-monthly-paper, .employee-monthly-paper { border: 0; box-shadow: none; padding: 0; }
     .department-monthly-summary { margin: 12px 0; }
     .department-monthly-stat { border: 1px solid #8c98aa; padding: 6px; }
     .department-monthly-table { min-width: 0; }
     .department-monthly-table th, .department-monthly-table td { font-size: 8px; padding: 2px; }
+    .employee-monthly-table th, .employee-monthly-table td { font-size: 9px; padding: 4px; }
+    .employee-monthly-meta { gap: 8px; margin: 10px 0; padding: 8px; }
     .department-monthly-footer { margin-top: 16px; }
 }
 
@@ -3159,5 +3161,67 @@ tbody tr:hover {
     .modern-admin-sidebar {
         max-height: 100vh;
         border-radius: 0 20px 20px 0;
+    }
+}
+
+.override-existing-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #eef5ff;
+    border: 1px solid #bfd6fb;
+    color: #0f2c59;
+}
+
+.action-cell {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.employee-monthly-paper {
+    background: #fff;
+    border: 1px solid #8390a1;
+    box-shadow: var(--panel-shadow);
+    padding: 26px;
+}
+
+.employee-monthly-meta {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    background: #f6f9fc;
+    border: 1px solid #c9d3e1;
+    border-radius: 10px;
+    margin: 16px 0 12px;
+    padding: 12px 14px;
+}
+
+.employee-monthly-meta span {
+    display: block;
+    font-size: 11px;
+    color: #556273;
+    text-transform: uppercase;
+}
+
+.employee-monthly-meta strong {
+    display: block;
+    font-size: 13px;
+    color: #0f2c59;
+    margin-top: 2px;
+}
+
+.employee-monthly-table {
+    min-width: 680px;
+}
+
+@media (max-width: 820px) {
+    .employee-monthly-meta {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }

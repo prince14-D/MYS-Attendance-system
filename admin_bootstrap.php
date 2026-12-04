@@ -8,6 +8,11 @@ require_admin();
 
 $registrationResult = null;
 
+if (isset($_SESSION['admin_flash_result']) && is_array($_SESSION['admin_flash_result'])) {
+    $registrationResult = $_SESSION['admin_flash_result'];
+    unset($_SESSION['admin_flash_result']);
+}
+
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $adminAction = $_POST['admin_action'] ?? '';
 
@@ -56,6 +61,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $_POST['date'] ?? '',
             $_POST['clock_in'] ?? '',
             $_POST['clock_out'] ?? ''
+        );
+    } elseif (in_array($adminAction, ['add_attendance', 'complete_attendance', 'override_attendance'], true)) {
+        require_roles(['admin', 'hr', 'supervisor']);
+        $overrideMode = match ($adminAction) {
+            'add_attendance' => 'add',
+            'complete_attendance' => 'complete',
+            default => 'override',
+        };
+        $scopedDepartment = current_user_is_department_scoped() ? current_user_department_id() : null;
+        $registrationResult = override_attendance_record(
+            array_merge($_POST, ['mode' => $overrideMode]),
+            current_username(),
+            $scopedDepartment
         );
     } elseif ($adminAction === 'delete_attendance') {
         $registrationResult = delete_attendance_record($_POST['date'] ?? '', $_POST['employee_number'] ?? '');
@@ -111,11 +129,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     } elseif ($adminAction === 'delete_employee_document') {
         $registrationResult = delete_employee_document($_POST['document_id'] ?? '', $_POST['employee_number'] ?? '');
     } elseif ($adminAction === 'update_employee_profile') {
+        require_roles(['admin', 'hr']);
         $originalEmployeeNumber = $_POST['original_employee_number'] ?? ($_POST['employee_number'] ?? '');
         $employeeNumber = $_POST['employee_number'] ?? $originalEmployeeNumber;
         $registrationResult = update_employee_record($originalEmployeeNumber, $employeeNumber, $_POST['employee_name'] ?? '', $_POST['department_id'] ?? '', $_POST['position'] ?? '', $_POST['employee_type'] ?? '');
         if ($registrationResult['ok'] && isset($registrationResult['employee_number'])) {
-            $_GET['employee'] = (string) $registrationResult['employee_number'];
+            $updatedEmployeeNumber = (string) $registrationResult['employee_number'];
+            $_GET['employee'] = $updatedEmployeeNumber;
+            if (PHP_SAPI !== 'cli' && !headers_sent()) {
+                $_SESSION['admin_flash_result'] = $registrationResult;
+                redirect('employee_profiles.php?employee=' . urlencode($updatedEmployeeNumber));
+            }
         }
     } elseif ($adminAction === 'create_system_user') {
         require_roles(['admin']);
@@ -172,6 +196,7 @@ $allowedAdminPages = [
     'register_employee',
     'employees',
     'attendance_log',
+    'attendance_override',
     'create_department',
     'backup_restore',
     'geofence',
@@ -197,6 +222,7 @@ $adminPageLinks = [
     'register_employee' => ['label' => 'Register Employee', 'href' => 'register_employee.php'],
     'employees' => ['label' => 'Employees', 'href' => 'employees.php'],
     'attendance_log' => ['label' => 'Attendance Log', 'href' => 'attendance_log.php?date=' . urlencode($selectedDate) . '&department=' . urlencode($selectedDepartment)],
+    'attendance_override' => ['label' => 'Attendance Override', 'href' => 'attendance_override.php?date=' . urlencode($selectedDate) . '&department=' . urlencode($selectedDepartment)],
     'create_department' => ['label' => 'Create Department', 'href' => 'create_department.php'],
     'backup_restore' => ['label' => 'Backup & Restore', 'href' => 'backup_restore.php'],
     'geofence' => ['label' => 'Setup Geofence', 'href' => 'geofence.php'],
@@ -214,6 +240,7 @@ $adminPageLinks = [
 $pageRoles = [
     'home' => ['admin', 'hr', 'supervisor', 'viewer'],
     'register_employee' => ['admin'], 'employees' => ['admin', 'hr'], 'attendance_log' => ['admin', 'supervisor'],
+    'attendance_override' => ['admin', 'hr', 'supervisor'],
     'create_department' => ['admin'], 'backup_restore' => ['admin'], 'geofence' => ['admin'],
     'monthly_report' => ['admin', 'hr', 'viewer'], 'excuse_form' => ['admin', 'hr', 'supervisor'],
     'employee_letters' => ['admin', 'hr', 'supervisor'],

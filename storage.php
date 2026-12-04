@@ -1792,13 +1792,14 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
     }
     $employeeType = in_array($employeeType, ['Employee', 'Contractor', 'Volunteer'], true) ? $employeeType : 'Employee';
 
+    $exactOldNumber = (string) ($originalEmployee['employee_number'] ?? $originalEmployeeNumber);
     $deptId = $department['department_id'] ?? '';
     $deptIdOrNull = $deptId !== '' ? $deptId : null;
     $deptName = $department['department_name'] ?? 'Unassigned';
     $now = date('Y-m-d H:i:s');
 
-    // Same employee number: update profile and propagate details to attendance.
-    if ($employeeNumber === $originalEmployeeNumber) {
+    // Same employee number (case-insensitive match): update profile and sync non-attendance profile details without touching attendance times or timestamps.
+    if (strcasecmp($employeeNumber, $exactOldNumber) === 0) {
         $updateStmt = $pdo->prepare(
             'UPDATE employees
              SET employee_name = :employee_name,
@@ -1814,17 +1815,21 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
             'employee_type' => $employeeType,
             'department_id' => $deptIdOrNull,
             'updated_at' => $now,
-            'employee_number' => $employeeNumber,
+            'employee_number' => $exactOldNumber,
         ]);
 
-        sync_employee_details_to_attendance($employeeNumber, [
+        sync_employee_details_to_attendance($exactOldNumber, [
             'employee_name' => $employeeName,
             'position' => $position,
             'department_id' => $deptId,
             'department_name' => $deptName,
         ]);
 
-        return ['ok' => true, 'message' => 'Employee updated successfully.'];
+        return [
+            'ok' => true,
+            'message' => 'Employee profile updated successfully.',
+            'employee_number' => $exactOldNumber,
+        ];
     }
 
     // Employee number is changing: verify target number is not already taken.
@@ -1835,10 +1840,12 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
     }
 
     $hasArchiveTable = db_table_exists($pdo, 'attendance_archive');
+    $hasOverrideTable = db_table_exists($pdo, 'attendance_overrides');
 
-    // Atomic migration: insert the new employee_number first, reassign all child records
-    // (attendance, attendance_archive, excuses, letters, employee_documents) BEFORE
-    // removing the old employee_number row so ON DELETE CASCADE never wipes history.
+    // Atomic migration: insert the new employee_number first, then re-link all child records
+    // (attendance, attendance_archive, attendance_overrides, excuses, letters, employee_documents)
+    // BEFORE removing the old employee_number row so ON DELETE CASCADE never wipes history,
+    // and without altering any attendance times, statuses, flags, photos, GPS, or timestamps.
     $pdo->beginTransaction();
 
     try {
@@ -1856,23 +1863,16 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
             'updated_at' => $now,
         ]);
 
-        // Migrate attendance records while preserving every clock-in, clock-out, photo, and GPS record.
+        // Re-link attendance records to the new employee_number without changing any attendance data or timestamps.
         $migrateAttendanceStmt = $pdo->prepare(
             'UPDATE attendance
              SET employee_number = :new_number,
-                 employee_name = :employee_name,
-                 position = :position,
-                 department_id = :department_id,
-                 department_name = :department_name
+                 updated_at = updated_at
              WHERE employee_number = :old_number'
         );
         $migrateAttendanceStmt->execute([
             'new_number' => $employeeNumber,
-            'employee_name' => $employeeName,
-            'position' => $position,
-            'department_id' => $deptIdOrNull,
-            'department_name' => $deptName,
-            'old_number' => $originalEmployeeNumber,
+            'old_number' => $exactOldNumber,
         ]);
         $movedAttendanceCount = $migrateAttendanceStmt->rowCount();
 
@@ -1880,19 +1880,23 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
             $migrateArchiveStmt = $pdo->prepare(
                 'UPDATE attendance_archive
                  SET employee_number = :new_number,
-                     employee_name = :employee_name,
-                     position = :position,
-                     department_id = :department_id,
-                     department_name = :department_name
+                     updated_at = updated_at
                  WHERE employee_number = :old_number'
             );
             $migrateArchiveStmt->execute([
                 'new_number' => $employeeNumber,
-                'employee_name' => $employeeName,
-                'position' => $position,
-                'department_id' => $deptIdOrNull,
-                'department_name' => $deptName,
-                'old_number' => $originalEmployeeNumber,
+                'old_number' => $exactOldNumber,
+            ]);
+        }
+
+        if ($hasOverrideTable) {
+            $pdo->prepare(
+                'UPDATE attendance_overrides
+                 SET employee_number = :new_number
+                 WHERE employee_number = :old_number'
+            )->execute([
+                'new_number' => $employeeNumber,
+                'old_number' => $exactOldNumber,
             ]);
         }
 
@@ -1910,7 +1914,7 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
             'position' => $position,
             'department_id' => $deptIdOrNull,
             'department_name' => $deptName,
-            'old_number' => $originalEmployeeNumber,
+            'old_number' => $exactOldNumber,
         ]);
 
         $pdo->prepare(
@@ -1927,7 +1931,7 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
             'position' => $position,
             'department_id' => $deptIdOrNull,
             'department_name' => $deptName,
-            'old_number' => $originalEmployeeNumber,
+            'old_number' => $exactOldNumber,
         ]);
 
         $pdo->prepare(
@@ -1936,12 +1940,12 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
              WHERE employee_number = :old_number'
         )->execute([
             'new_number' => $employeeNumber,
-            'old_number' => $originalEmployeeNumber,
+            'old_number' => $exactOldNumber,
         ]);
 
         // Safe to delete the old employee_number row now that all linked records have moved.
         $pdo->prepare('DELETE FROM employees WHERE employee_number = :old_number')
-            ->execute(['old_number' => $originalEmployeeNumber]);
+            ->execute(['old_number' => $exactOldNumber]);
 
         $pdo->commit();
     } catch (Throwable $exception) {
@@ -1952,12 +1956,12 @@ function update_employee_record(string $originalEmployeeNumber, string $employee
     }
 
     $historyNote = $movedAttendanceCount > 0
-        ? ' (' . $movedAttendanceCount . ' attendance record' . ($movedAttendanceCount === 1 ? '' : 's') . ' preserved).'
+        ? ' (' . $movedAttendanceCount . ' attendance record' . ($movedAttendanceCount === 1 ? '' : 's') . ' preserved unchanged).'
         : '.';
 
     return [
         'ok' => true,
-        'message' => 'Employee register number updated from ' . $originalEmployeeNumber . ' to ' . $employeeNumber . ' successfully' . $historyNote,
+        'message' => 'Employee register number updated from ' . $exactOldNumber . ' to ' . $employeeNumber . ' successfully' . $historyNote,
         'employee_number' => $employeeNumber,
     ];
 }
@@ -1979,7 +1983,8 @@ function sync_employee_details_to_attendance(string $employeeNumber, array $empl
          SET employee_name = :employee_name,
              position = :position,
              department_id = :department_id,
-             department_name = :department_name
+             department_name = :department_name,
+             updated_at = updated_at
          WHERE employee_number = :employee_number'
     )->execute($params);
 }
@@ -1996,6 +2001,33 @@ function attendance_for_employee(string $employeeNumber): array
         'SELECT * FROM attendance WHERE employee_number = :employee_number ORDER BY attendance_date DESC'
     );
     $stmt->execute(['employee_number' => $employeeNumber]);
+
+    return array_map('attendance_row_to_record', $stmt->fetchAll());
+}
+
+function attendance_for_employee_month(string $employeeNumber, string $month): array
+{
+    $employeeNumber = normalize_employee_number($employeeNumber);
+    $month = trim($month);
+
+    if ($employeeNumber === '' || !preg_match('/^\d{4}-\d{2}$/', $month)) {
+        return [];
+    }
+
+    $monthStart = $month . '-01';
+    $monthEnd = date('Y-m-t', strtotime($monthStart));
+
+    $stmt = db()->prepare(
+        'SELECT * FROM attendance
+         WHERE employee_number = :employee_number
+           AND attendance_date BETWEEN :start_date AND :end_date
+         ORDER BY attendance_date ASC'
+    );
+    $stmt->execute([
+        'employee_number' => $employeeNumber,
+        'start_date' => $monthStart,
+        'end_date' => $monthEnd,
+    ]);
 
     return array_map('attendance_row_to_record', $stmt->fetchAll());
 }
@@ -2662,6 +2694,377 @@ function import_employees_from_upload(array $file): array
     ];
 }
 
+function find_attendance_record(string $date, string $employeeNumber): ?array
+{
+    $date = import_date_value($date);
+    $employeeNumber = normalize_employee_number($employeeNumber);
+
+    if ($date === '' || $employeeNumber === '') {
+        return null;
+    }
+
+    $stmt = db()->prepare(
+        'SELECT * FROM attendance WHERE attendance_date = :attendance_date AND employee_number = :employee_number LIMIT 1'
+    );
+    $stmt->execute([
+        'attendance_date' => $date,
+        'employee_number' => $employeeNumber,
+    ]);
+    $row = $stmt->fetch();
+
+    return $row !== false ? attendance_row_to_record($row) : null;
+}
+
+function ensure_attendance_override_table(PDO $pdo): bool
+{
+    static $ensured = null;
+
+    if ($ensured !== null) {
+        return $ensured;
+    }
+
+    try {
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS attendance_overrides (
+                override_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                employee_number VARCHAR(50) NOT NULL,
+                attendance_date DATE NOT NULL,
+                action_type VARCHAR(30) NOT NULL DEFAULT \'override\',
+                previous_clock_in TIME NULL,
+                previous_clock_out TIME NULL,
+                previous_status VARCHAR(20) NULL,
+                new_clock_in TIME NULL,
+                new_clock_out TIME NULL,
+                new_status VARCHAR(20) NOT NULL DEFAULT \'Complete\',
+                waived_flags TINYINT(1) NOT NULL DEFAULT 0,
+                reason VARCHAR(255) NOT NULL DEFAULT \'\',
+                overridden_by VARCHAR(60) NOT NULL DEFAULT \'\',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                KEY idx_overrides_emp_date (employee_number, attendance_date),
+                KEY idx_overrides_created (created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $ensured = true;
+    } catch (Throwable) {
+        $ensured = db_table_exists($pdo, 'attendance_overrides');
+    }
+
+    return $ensured;
+}
+
+function log_attendance_override(PDO $pdo, array $entry): void
+{
+    if (!ensure_attendance_override_table($pdo)) {
+        return;
+    }
+
+    try {
+        $stmt = $pdo->prepare(
+            'INSERT INTO attendance_overrides (
+                employee_number, attendance_date, action_type,
+                previous_clock_in, previous_clock_out, previous_status,
+                new_clock_in, new_clock_out, new_status,
+                waived_flags, reason, overridden_by
+             ) VALUES (
+                :employee_number, :attendance_date, :action_type,
+                :previous_clock_in, :previous_clock_out, :previous_status,
+                :new_clock_in, :new_clock_out, :new_status,
+                :waived_flags, :reason, :overridden_by
+             )'
+        );
+        $stmt->execute([
+            'employee_number' => (string) ($entry['employee_number'] ?? ''),
+            'attendance_date' => (string) ($entry['attendance_date'] ?? ''),
+            'action_type' => (string) ($entry['action_type'] ?? 'override'),
+            'previous_clock_in' => ($entry['previous_clock_in'] ?? '') !== '' ? $entry['previous_clock_in'] : null,
+            'previous_clock_out' => ($entry['previous_clock_out'] ?? '') !== '' ? $entry['previous_clock_out'] : null,
+            'previous_status' => ($entry['previous_status'] ?? '') !== '' ? $entry['previous_status'] : null,
+            'new_clock_in' => ($entry['new_clock_in'] ?? '') !== '' ? $entry['new_clock_in'] : null,
+            'new_clock_out' => ($entry['new_clock_out'] ?? '') !== '' ? $entry['new_clock_out'] : null,
+            'new_status' => (string) ($entry['new_status'] ?? 'Incomplete'),
+            'waived_flags' => !empty($entry['waived_flags']) ? 1 : 0,
+            'reason' => substr(trim((string) ($entry['reason'] ?? '')), 0, 255),
+            'overridden_by' => substr(trim((string) ($entry['overridden_by'] ?? '')), 0, 60),
+        ]);
+    } catch (Throwable) {
+        // Non-fatal: audit logging should never block an attendance override.
+    }
+}
+
+function recent_attendance_overrides(int $limit = 30, string $departmentId = ''): array
+{
+    $pdo = db();
+    if (!db_table_exists($pdo, 'attendance_overrides')) {
+        return [];
+    }
+
+    $departmentId = normalize_department_id($departmentId);
+    $sql = 'SELECT o.*, e.employee_name, e.department_id, d.department_name
+            FROM attendance_overrides o
+            LEFT JOIN employees e ON e.employee_number = o.employee_number
+            LEFT JOIN departments d ON d.department_id = e.department_id';
+    $params = [];
+
+    if ($departmentId !== '') {
+        $sql .= ' WHERE e.department_id = :department_id';
+        $params['department_id'] = $departmentId;
+    }
+
+    $sql .= ' ORDER BY o.created_at DESC, o.override_id DESC LIMIT :limit';
+
+    $stmt = $pdo->prepare($sql);
+    foreach ($params as $key => $value) {
+        $stmt->bindValue($key, $value);
+    }
+    $stmt->bindValue('limit', max(1, min(100, $limit)), PDO::PARAM_INT);
+    $stmt->execute();
+
+    return array_map(static function (array $row): array {
+        return [
+            'override_id' => (int) $row['override_id'],
+            'employee_number' => (string) $row['employee_number'],
+            'employee_name' => (string) ($row['employee_name'] ?? $row['employee_number']),
+            'department_name' => (string) ($row['department_name'] ?? 'Unassigned'),
+            'attendance_date' => (string) $row['attendance_date'],
+            'action_type' => (string) $row['action_type'],
+            'previous_clock_in' => (string) ($row['previous_clock_in'] ?? ''),
+            'previous_clock_out' => (string) ($row['previous_clock_out'] ?? ''),
+            'previous_status' => (string) ($row['previous_status'] ?? ''),
+            'new_clock_in' => (string) ($row['new_clock_in'] ?? ''),
+            'new_clock_out' => (string) ($row['new_clock_out'] ?? ''),
+            'new_status' => (string) ($row['new_status'] ?? ''),
+            'waived_flags' => (bool) ($row['waived_flags'] ?? false),
+            'reason' => (string) ($row['reason'] ?? ''),
+            'overridden_by' => (string) ($row['overridden_by'] ?? ''),
+            'created_at' => (string) ($row['created_at'] ?? ''),
+        ];
+    }, $stmt->fetchAll());
+}
+
+function incomplete_attendance_records(?string $date = null, string $departmentId = '', int $daysBack = 14): array
+{
+    $pdo = db();
+    $departmentId = normalize_department_id($departmentId);
+    $conditions = ["a.status = 'Incomplete'"];
+    $params = [];
+
+    if ($date !== null && $date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        $conditions[] = 'a.attendance_date = :attendance_date';
+        $params['attendance_date'] = $date;
+    } else {
+        $since = date('Y-m-d', strtotime('-' . max(1, $daysBack) . ' days'));
+        $conditions[] = 'a.attendance_date >= :since_date';
+        $params['since_date'] = $since;
+    }
+
+    if ($departmentId !== '') {
+        $conditions[] = '(a.department_id = :department_id OR e.department_id = :department_id_emp)';
+        $params['department_id'] = $departmentId;
+        $params['department_id_emp'] = $departmentId;
+    }
+
+    $sql = 'SELECT a.*, COALESCE(NULLIF(a.employee_name, \'\'), e.employee_name) AS resolved_name,
+                   COALESCE(NULLIF(a.position, \'\'), e.position) AS resolved_position,
+                   COALESCE(a.department_id, e.department_id) AS resolved_dept_id,
+                   COALESCE(NULLIF(a.department_name, \'\'), d.department_name, \'Unassigned\') AS resolved_dept_name
+            FROM attendance a
+            LEFT JOIN employees e ON e.employee_number = a.employee_number
+            LEFT JOIN departments d ON d.department_id = COALESCE(a.department_id, e.department_id)
+            WHERE ' . implode(' AND ', $conditions) . '
+            ORDER BY a.attendance_date DESC, a.employee_number ASC
+            LIMIT 250';
+
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+
+    $records = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $record = attendance_row_to_record($row);
+        if ($record['employee_name'] === '') {
+            $record['employee_name'] = (string) ($row['resolved_name'] ?? '');
+        }
+        if ($record['position'] === '') {
+            $record['position'] = (string) ($row['resolved_position'] ?? '');
+        }
+        if ($record['department_id'] === '' && !empty($row['resolved_dept_id'])) {
+            $record['department_id'] = (string) $row['resolved_dept_id'];
+            $record['department_name'] = (string) ($row['resolved_dept_name'] ?? 'Unassigned');
+        }
+        $records[] = $record;
+    }
+
+    return $records;
+}
+
+function override_attendance_record(array $input, string $performedBy, ?string $scopedDepartmentId = null): array
+{
+    $mode = strtolower(trim((string) ($input['mode'] ?? 'override')));
+    if (!in_array($mode, ['add', 'complete', 'override'], true)) {
+        $mode = 'override';
+    }
+
+    $employeeNumber = normalize_employee_number((string) ($input['employee_number'] ?? ''));
+    $date = import_date_value((string) ($input['date'] ?? ''));
+    $clockIn = import_time_value((string) ($input['clock_in'] ?? ''));
+    $clockOut = import_time_value((string) ($input['clock_out'] ?? ''));
+    $statusOverride = trim((string) ($input['status_override'] ?? 'auto'));
+    if (!in_array($statusOverride, ['auto', 'Complete', 'Incomplete'], true)) {
+        $statusOverride = 'auto';
+    }
+    $waiveLate = !empty($input['waive_late']);
+    $waiveEarlyOut = !empty($input['waive_early_out']);
+    $allowReplace = !empty($input['allow_replace']);
+    $reason = substr(trim((string) ($input['reason'] ?? '')), 0, 255);
+    $performedBy = trim($performedBy);
+
+    if ($employeeNumber === '' || !preg_match('/^[A-Z0-9-]{2,30}$/', $employeeNumber)) {
+        return ['ok' => false, 'message' => 'Select a valid registered employee.'];
+    }
+
+    $employee = find_employee($employeeNumber);
+    if ($employee === null) {
+        return ['ok' => false, 'message' => 'This employee number is not registered.'];
+    }
+
+    if ($scopedDepartmentId !== null) {
+        $scopedDept = normalize_department_id($scopedDepartmentId);
+        $empDept = normalize_department_id((string) ($employee['department_id'] ?? ''));
+        if ($scopedDept === '' || $empDept !== $scopedDept) {
+            return ['ok' => false, 'message' => 'You can only manage attendance for employees in your assigned department.'];
+        }
+    }
+
+    if ($date === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return ['ok' => false, 'message' => 'Enter a valid attendance date.'];
+    }
+
+    $pdo = db();
+    // Ensure audit table exists outside the write transaction (DDL causes implicit commit in MySQL).
+    ensure_attendance_override_table($pdo);
+
+    $pdo->beginTransaction();
+
+    try {
+        $existingStmt = $pdo->prepare(
+            'SELECT * FROM attendance WHERE employee_number = :employee_number AND attendance_date = :attendance_date FOR UPDATE'
+        );
+        $existingStmt->execute([
+            'employee_number' => $employeeNumber,
+            'attendance_date' => $date,
+        ]);
+        $existingRow = $existingStmt->fetch();
+        $existing = $existingRow !== false ? attendance_row_to_record($existingRow) : null;
+
+        if ($mode === 'add' && $existing !== null && !$allowReplace) {
+            $pdo->rollBack();
+            return [
+                'ok' => false,
+                'message' => 'An attendance record already exists for ' . $employee['employee_name'] . ' on ' . $date . '. Check "Replace existing record" or use Override instead.',
+            ];
+        }
+
+        if ($mode === 'complete') {
+            if ($clockIn === '' && $existing !== null) {
+                $clockIn = (string) ($existing['clock_in'] ?? '');
+            }
+            if ($clockIn === '') {
+                $pdo->rollBack();
+                return ['ok' => false, 'message' => 'Enter a clock-in time before completing this attendance record.'];
+            }
+            if ($clockOut === '') {
+                $pdo->rollBack();
+                return ['ok' => false, 'message' => 'Enter a clock-out time to complete this attendance record.'];
+            }
+            $statusOverride = 'Complete';
+        }
+
+        if ($clockIn === '' && $clockOut !== '') {
+            $pdo->rollBack();
+            return ['ok' => false, 'message' => 'Clock in must be set before clock out.'];
+        }
+
+        if ($clockIn === '' && $clockOut === '' && $statusOverride === 'auto') {
+            $pdo->rollBack();
+            return ['ok' => false, 'message' => 'Enter a clock-in time (or choose an explicit status override).'];
+        }
+
+        if ($clockIn !== '' && $clockOut !== '' && strtotime($date . ' ' . $clockOut) < strtotime($date . ' ' . $clockIn)) {
+            $pdo->rollBack();
+            return ['ok' => false, 'message' => 'Clock out cannot be earlier than clock in.'];
+        }
+
+        $finalStatus = $statusOverride !== 'auto'
+            ? $statusOverride
+            : (($clockIn !== '' && $clockOut !== '') ? 'Complete' : 'Incomplete');
+
+        $flags = attendance_flags_for_times($date, $clockIn, $clockOut);
+        if ($waiveLate) {
+            unset($flags['late'], $flags['late_minutes']);
+        }
+        if ($waiveEarlyOut) {
+            unset($flags['early_out'], $flags['early_out_minutes']);
+        }
+
+        $record = [
+            'employee_number' => $employeeNumber,
+            'employee_name' => (string) ($employee['employee_name'] ?? ''),
+            'position' => (string) ($employee['position'] ?? ''),
+            'department_id' => (string) ($employee['department_id'] ?? ''),
+            'department_name' => (string) ($employee['department_name'] ?? 'Unassigned'),
+            'date' => $date,
+            'clock_in' => $clockIn,
+            'clock_out' => $clockOut,
+            'clock_in_photo' => (string) ($existing['clock_in_photo'] ?? ''),
+            'clock_in_latitude' => $existing['clock_in_latitude'] ?? null,
+            'clock_in_longitude' => $existing['clock_in_longitude'] ?? null,
+            'clock_in_accuracy_m' => $existing['clock_in_accuracy_m'] ?? null,
+            'status' => $finalStatus,
+            'flags' => $flags,
+        ];
+
+        write_attendance_record($pdo, $date, $employeeNumber, $record);
+
+        $actionLabel = $mode;
+        if ($mode === 'add' && $existing !== null) {
+            $actionLabel = 'override';
+        }
+
+        log_attendance_override($pdo, [
+            'employee_number' => $employeeNumber,
+            'attendance_date' => $date,
+            'action_type' => $actionLabel,
+            'previous_clock_in' => $existing['clock_in'] ?? '',
+            'previous_clock_out' => $existing['clock_out'] ?? '',
+            'previous_status' => $existing['status'] ?? '',
+            'new_clock_in' => $clockIn,
+            'new_clock_out' => $clockOut,
+            'new_status' => $finalStatus,
+            'waived_flags' => $waiveLate || $waiveEarlyOut,
+            'reason' => $reason,
+            'overridden_by' => $performedBy,
+        ]);
+
+        $pdo->commit();
+    } catch (Throwable $exception) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $exception;
+    }
+
+    $verb = match ($mode) {
+        'add' => $existing !== null ? 'overridden' : 'added',
+        'complete' => 'completed',
+        default => 'overridden',
+    };
+
+    return [
+        'ok' => true,
+        'message' => 'Attendance ' . $verb . ' for ' . $employee['employee_name'] . ' (' . $employeeNumber . ') on ' . $date . ' — Status: ' . $finalStatus . '.',
+        'record' => $record,
+    ];
+}
+
 function update_attendance_record(
     string $originalDate,
     string $originalEmployeeNumber,
@@ -2717,40 +3120,78 @@ function update_attendance_record(
         return ['ok' => false, 'message' => 'Select a registered department.'];
     }
 
-    $records = read_attendance();
-    $existing = $records[$originalDate][$originalEmployeeNumber] ?? null;
-
-    if (!is_array($existing)) {
-        return ['ok' => false, 'message' => 'Attendance record was not found.'];
+    if ($employeeNumber !== $originalEmployeeNumber && find_employee($employeeNumber) === null) {
+        return ['ok' => false, 'message' => 'Target employee number is not registered.'];
     }
 
-    unset($records[$originalDate][$originalEmployeeNumber]);
+    $pdo = db();
+    $pdo->beginTransaction();
 
-    if (isset($records[$originalDate]) && count($records[$originalDate]) === 0) {
-        unset($records[$originalDate]);
+    try {
+        $existingStmt = $pdo->prepare(
+            'SELECT * FROM attendance WHERE attendance_date = :attendance_date AND employee_number = :employee_number FOR UPDATE'
+        );
+        $existingStmt->execute([
+            'attendance_date' => $originalDate,
+            'employee_number' => $originalEmployeeNumber,
+        ]);
+        $existingRow = $existingStmt->fetch();
+
+        if ($existingRow === false) {
+            $pdo->rollBack();
+            return ['ok' => false, 'message' => 'Attendance record was not found.'];
+        }
+
+        $existing = attendance_row_to_record($existingRow);
+        $keyChanged = $date !== $originalDate || $employeeNumber !== $originalEmployeeNumber;
+
+        if ($keyChanged) {
+            $conflictStmt = $pdo->prepare(
+                'SELECT 1 FROM attendance WHERE attendance_date = :attendance_date AND employee_number = :employee_number LIMIT 1'
+            );
+            $conflictStmt->execute([
+                'attendance_date' => $date,
+                'employee_number' => $employeeNumber,
+            ]);
+            if ($conflictStmt->fetchColumn() !== false) {
+                $pdo->rollBack();
+                return ['ok' => false, 'message' => 'Another attendance record already exists for that employee on ' . $date . '.'];
+            }
+        }
+
+        $record = merge_attendance_flags([
+            'employee_number' => $employeeNumber,
+            'employee_name' => $employeeName,
+            'position' => $position,
+            'department_id' => $department['department_id'] ?? '',
+            'department_name' => $department['department_name'] ?? 'Unassigned',
+            'date' => $date,
+            'clock_in' => $clockIn,
+            'clock_out' => $clockOut,
+            'clock_in_photo' => $existing['clock_in_photo'] ?? '',
+            'clock_in_latitude' => $existing['clock_in_latitude'] ?? null,
+            'clock_in_longitude' => $existing['clock_in_longitude'] ?? null,
+            'clock_in_accuracy_m' => $existing['clock_in_accuracy_m'] ?? null,
+            'status' => $clockIn !== '' && $clockOut !== '' ? 'Complete' : 'Incomplete',
+        ]);
+
+        if ($keyChanged) {
+            $pdo->prepare(
+                'DELETE FROM attendance WHERE attendance_date = :attendance_date AND employee_number = :employee_number'
+            )->execute([
+                'attendance_date' => $originalDate,
+                'employee_number' => $originalEmployeeNumber,
+            ]);
+        }
+
+        write_attendance_record($pdo, $date, $employeeNumber, $record);
+        $pdo->commit();
+    } catch (Throwable $exception) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $exception;
     }
-
-    if (!isset($records[$date])) {
-        $records[$date] = [];
-    }
-
-    $record = [
-        'employee_number' => $employeeNumber,
-        'employee_name' => $employeeName,
-        'position' => $position,
-        'department_id' => $department['department_id'] ?? '',
-        'department_name' => $department['department_name'] ?? 'Unassigned',
-        'date' => $date,
-        'clock_in' => $clockIn,
-        'clock_out' => $clockOut,
-        'clock_in_photo' => $existing['clock_in_photo'] ?? '',
-        'status' => $clockIn !== '' && $clockOut !== '' ? 'Complete' : 'Incomplete',
-    ];
-
-    $records[$date][$employeeNumber] = merge_attendance_flags($record);
-
-    ksort($records);
-    write_attendance($records);
 
     return ['ok' => true, 'message' => 'Attendance record updated successfully.'];
 }
@@ -2759,19 +3200,22 @@ function delete_attendance_record(string $date, string $employeeNumber): array
 {
     $date = import_date_value($date);
     $employeeNumber = normalize_employee_number($employeeNumber);
-    $records = read_attendance();
 
-    if ($date === '' || !isset($records[$date][$employeeNumber])) {
+    if ($date === '' || $employeeNumber === '') {
         return ['ok' => false, 'message' => 'Attendance record was not found.'];
     }
 
-    unset($records[$date][$employeeNumber]);
+    $stmt = db()->prepare(
+        'DELETE FROM attendance WHERE attendance_date = :attendance_date AND employee_number = :employee_number'
+    );
+    $stmt->execute([
+        'attendance_date' => $date,
+        'employee_number' => $employeeNumber,
+    ]);
 
-    if (isset($records[$date]) && count($records[$date]) === 0) {
-        unset($records[$date]);
+    if ($stmt->rowCount() === 0) {
+        return ['ok' => false, 'message' => 'Attendance record was not found.'];
     }
-
-    write_attendance($records);
 
     return ['ok' => true, 'message' => 'Attendance record deleted successfully.'];
 }
